@@ -60,8 +60,8 @@ def needs_rewrite(question: str, history: list[dict[str, str]] | None) -> bool:
     if _FOLLOWUP_START.search(q) or _FOLLOWUP_TOKENS.search(q):
         return True
     words = re.findall(r"\w+", q)
-    # Very short queries after an existing turn are usually elliptic follow-ups ("in Tamil Nadu?", "top 5?")
-    return len(words) < 6
+    # Only treat ultra-short elliptic fragments (< 4 words, e.g. "in Tamil Nadu?") as follow-ups
+    return len(words) < 4
 
 
 def rewrite_followup(

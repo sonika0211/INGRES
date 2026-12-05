@@ -1,36 +1,31 @@
 # INGRES Chatbot Evaluation Report
 
-- **Provider / Model**: `mock` / `gemini-3.5-flash-lite`
-- **Total Questions**: 10 (Scored: 10, API Errors excluded: 0)
-- **Overall Pass Rate**: 1/10 (10.0%)
+- **Provider / Model**: `gemini` / `gemini-3.5-flash-lite`
+- **Total Questions**: 25 (Scored: 25, API Errors excluded: 0)
+- **Overall Pass Rate**: 22/25 (88.0%)
 
 ## Summary Metrics
 
 | Metric | Value |
 |---|---|
-| Execution Accuracy (SQL) | 10.0% |
+| Execution Accuracy (Strict) | 60.0% |
+| Execution Accuracy (Lenient) | 88.0% |
 | Valid-SQL Rate | 100.0% |
-| First-Try SQL Success Rate | 10.0% |
-| Correct-Refusal Rate | 0.0% |
+| First-Try SQL Success Rate | 88.0% |
+| Correct-Refusal Rate | n/a |
 | False-Refusal Rate | 0.0% |
-| Entity-Resolution Accuracy | 0.0% |
+| Entity-Resolution Accuracy | n/a |
 | Answer Faithfulness (% Verified) | 100.0% |
 | Answer Plain Fallback Rate | 0.0% |
-| RAG Hit-Rate@k | 0.0% |
-| RAG Citation Correctness | 0.0% |
-| Latency (Mean / p95) | 0.024s / 0.055s |
-| LLM Calls / Question | 3 |
+| RAG Hit-Rate@k | n/a |
+| RAG Citation Correctness | n/a |
+| Latency (Mean / p95) | 12.134s / 26.353s |
+| LLM Calls / Question | 2.96 |
 
 ## Error Analysis
 
 | ID | Category | Cause | Reason | Question |
 |---|---|---|---|---|
-| Q01 | lookup | prompt | result differs from gold | How many blocks are there in Karnataka? |
-| Q02 | lookup | prompt | result differs from gold | How many blocks are Over-Exploited in India? |
-| Q03 | lookup | prompt | result differs from gold | How many blocks are classified as Safe in Tamil Nadu? |
-| Q04 | lookup | prompt | result differs from gold | How many districts does Kerala have in this data? |
-| Q05 | lookup | prompt | result differs from gold | What is the stage of extraction of Amta -I block in Howrah? |
-| Q07 | filter | prompt | result differs from gold | Which blocks in Punjab are Critical? |
-| Q08 | filter | prompt | result differs from gold | List the Over-Exploited blocks in Kalburagi district. |
-| Q09 | filter | prompt | result differs from gold | Which blocks in Gujarat have a stage of extraction above 150%? |
-| Q10 | filter | prompt | result differs from gold | Show Semi-Critical blocks in Belagavi. |
+| Q13 | aggregate | prompt | result differs from gold | What is the average stage of extraction in Haryana? |
+| Q16 | ranking | prompt | result differs from gold | Top 5 districts in Punjab by average stage of extraction |
+| Q22 | comparison | prompt | result differs from gold | What percentage of blocks in Gujarat are Over-Exploited? |

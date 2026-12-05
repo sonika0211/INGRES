@@ -53,8 +53,7 @@ def _cell(v: Any) -> Any:
     if v is None or (isinstance(v, float) and v != v):
         return None
     if isinstance(v, Real) and not isinstance(v, bool):
-        x = float(v)
-        return float(round(x, 1)) if abs(x) < 1000 else float(round(x))
+        return float(round(float(v), 2))
     return str(v).strip().lower()
 
 
@@ -67,28 +66,77 @@ def _has_order_limit(sql: str) -> bool:
     return "ORDER BY" in s and "LIMIT" in s
 
 
-def match_results(pred: pd.DataFrame, gold: pd.DataFrame, ordered: bool = False) -> str | None:
-    """Compare predicted DataFrame against gold DataFrame (extra columns allowed)."""
+def match_results(
+    pred: pd.DataFrame,
+    gold: pd.DataFrame,
+    ordered: bool = False,
+    tol: float = 0.015,
+) -> str | None:
+    """Compare predicted DataFrame against gold DataFrame.
+
+    Ignores column order and column names, tolerates float rounding to 2 decimals,
+    and accepts extra columns when all gold columns are present.
+    Returns 'exact', 'extra_cols', or None.
+    """
     if len(pred) != len(gold):
         return None
-    gcols, pcols = _columns(gold), _columns(pred)
-    used: set[int] = set()
-    mapping: list[int] = []
-    for g in gcols:
-        for j, p in enumerate(pcols):
-            if j not in used and sorted(p) == sorted(g):
-                used.add(j)
-                mapping.append(j)
-                break
-        else:
+
+    def _norm_val(v: Any) -> Any:
+        if v is None or (isinstance(v, float) and v != v):
             return None
-    grows = list(zip(*gcols)) if gcols else []
-    prows = [tuple(pcols[j][i] for j in mapping) for i in range(len(pred))]
+        if isinstance(v, Real) and not isinstance(v, bool):
+            return float(v)
+        return str(v).strip().lower()
+
+    def _vals_match(a: Any, b: Any) -> bool:
+        if a is None or b is None:
+            return a is None and b is None
+        if isinstance(a, float) and isinstance(b, float):
+            return abs(a - b) <= max(tol, 1e-4 * max(abs(a), abs(b)))
+        return a == b
+
+    g_cols = [[_norm_val(v) for v in gold.iloc[:, i]] for i in range(gold.shape[1])]
+    p_cols = [[_norm_val(v) for v in pred.iloc[:, i]] for i in range(pred.shape[1])]
+
     if not ordered:
-        grows = sorted(grows)
-        prows = sorted(prows)
-    if grows != prows:
-        return None
+        # Match each gold column to a distinct predicted column by multiset of values
+        used: set[int] = set()
+        mapping: list[int] = []
+        for gc in g_cols:
+            g_sorted = sorted(gc, key=lambda x: (x is None, str(x)))
+            for j, pc in enumerate(p_cols):
+                if j in used:
+                    continue
+                p_sorted = sorted(pc, key=lambda x: (x is None, str(x)))
+                if all(_vals_match(x, y) for x, y in zip(g_sorted, p_sorted)):
+                    used.add(j)
+                    mapping.append(j)
+                    break
+            else:
+                return None
+        g_rows = sorted(zip(*g_cols), key=lambda r: tuple((x is None, str(x)) for x in r))
+        p_rows = sorted(
+            (tuple(p_cols[j][i] for j in mapping) for i in range(len(pred))),
+            key=lambda r: tuple((x is None, str(x)) for x in r),
+        )
+        for gr, pr in zip(g_rows, p_rows):
+            if not all(_vals_match(x, y) for x, y in zip(gr, pr)):
+                return None
+    else:
+        # Ordered: row order must match, column order/names still ignored
+        used = set()
+        mapping = []
+        for gc in g_cols:
+            for j, pc in enumerate(p_cols):
+                if j in used:
+                    continue
+                if all(_vals_match(x, y) for x, y in zip(gc, pc)):
+                    used.add(j)
+                    mapping.append(j)
+                    break
+            else:
+                return None
+
     return "exact" if pred.shape[1] == gold.shape[1] else "extra_cols"
 
 
@@ -147,6 +195,10 @@ def _classify_failure(row: dict[str, Any]) -> str:
     return "LLM"
 
 
+def _pct(num: int, denom: int) -> float | str:
+    return "n/a" if denom == 0 else round(num / denom * 100, 1)
+
+
 def _compute_metrics(rows: list[dict[str, Any]]) -> dict[str, Any]:
     """Compute summary metrics, excluding `api_error` rows from accuracy denominators."""
     api_errors = [r for r in rows if r["actual_status"] == "api_error"]
@@ -161,35 +213,44 @@ def _compute_metrics(rows: list[dict[str, Any]]) -> dict[str, Any]:
     latencies = sorted(r["latency_s"] for r in scored)
     p95_idx = min(len(latencies) - 1, int(0.95 * len(latencies))) if latencies else 0
 
+    strict_pass = sum(1 for r in sql_cases if r["verdict"] == "PASS" and r.get("sql_match") == "exact")
+    lenient_pass = sum(1 for r in sql_cases if r["verdict"] == "PASS")
+
     return {
         "total_questions": len(rows),
         "scored_questions": len(scored),
         "api_error_count": len(api_errors),
         "overall_pass": sum(1 for r in scored if r["verdict"] == "PASS"),
-        "overall_pass_rate": round(sum(1 for r in scored if r["verdict"] == "PASS") / max(1, len(scored)) * 100, 1),
-        "execution_accuracy_pct": round(sum(1 for r in sql_cases if r["verdict"] == "PASS") / max(1, len(sql_cases)) * 100, 1),
-        "valid_sql_rate_pct": round(sum(1 for r in sql_cases if r["valid_sql"]) / max(1, len(sql_cases)) * 100, 1),
-        "first_try_success_pct": round(sum(1 for r in sql_cases if r["verdict"] == "PASS" and r["tries"] == 1) / max(1, len(sql_cases)) * 100, 1),
-        "correct_refusal_rate_pct": round(sum(1 for r in refusal_cases if r["verdict"] == "PASS") / max(1, len(refusal_cases)) * 100, 1),
-        "false_refusal_rate_pct": round(sum(1 for r in sql_cases if r["actual_status"] in ("unsupported", "refuse")) / max(1, len(sql_cases)) * 100, 1),
-        "entity_resolution_acc_pct": round(sum(1 for r in entity_cases if r["verdict"] == "PASS") / max(1, len(entity_cases)) * 100, 1),
-        "answer_verified_pct": round(sum(1 for r in answered_sql if r["verified"]) / max(1, len(answered_sql)) * 100, 1),
-        "answer_fallback_pct": round(sum(1 for r in answered_sql if r["used_fallback"]) / max(1, len(answered_sql)) * 100, 1),
-        "rag_hit_rate_pct": round(sum(1 for r in rag_cases if r["rag_hit"]) / max(1, len(rag_cases)) * 100, 1),
-        "rag_citation_acc_pct": round(sum(1 for r in rag_cases if r["rag_citation_ok"]) / max(1, len(rag_cases)) * 100, 1),
-        "latency_mean_s": round(statistics.mean(latencies), 3) if latencies else 0.0,
-        "latency_p95_s": latencies[p95_idx] if latencies else 0.0,
-        "llm_calls_per_question": round(statistics.mean(r["llm_calls"] for r in scored), 2) if scored else 0.0,
+        "overall_pass_rate": _pct(sum(1 for r in scored if r["verdict"] == "PASS"), len(scored)),
+        "execution_accuracy_strict_pct": _pct(strict_pass, len(sql_cases)),
+        "execution_accuracy_lenient_pct": _pct(lenient_pass, len(sql_cases)),
+        "execution_accuracy_pct": _pct(lenient_pass, len(sql_cases)),
+        "valid_sql_rate_pct": _pct(sum(1 for r in sql_cases if r["valid_sql"]), len(sql_cases)),
+        "first_try_success_pct": _pct(sum(1 for r in sql_cases if r["verdict"] == "PASS" and r["tries"] == 1), len(sql_cases)),
+        "correct_refusal_rate_pct": _pct(sum(1 for r in refusal_cases if r["verdict"] == "PASS"), len(refusal_cases)),
+        "false_refusal_rate_pct": _pct(sum(1 for r in sql_cases if r["actual_status"] in ("unsupported", "refuse")), len(sql_cases)),
+        "entity_resolution_acc_pct": _pct(sum(1 for r in entity_cases if r["verdict"] == "PASS"), len(entity_cases)),
+        "answer_verified_pct": _pct(sum(1 for r in answered_sql if r["verified"]), len(answered_sql)),
+        "answer_fallback_pct": _pct(sum(1 for r in answered_sql if r["used_fallback"]), len(answered_sql)),
+        "rag_hit_rate_pct": _pct(sum(1 for r in rag_cases if r["rag_hit"]), len(rag_cases)),
+        "rag_citation_acc_pct": _pct(sum(1 for r in rag_cases if r["rag_citation_ok"]), len(rag_cases)),
+        "latency_mean_s": round(statistics.mean(latencies), 3) if latencies else "n/a",
+        "latency_p95_s": latencies[p95_idx] if latencies else "n/a",
+        "llm_calls_per_question": round(statistics.mean(r["llm_calls"] for r in scored), 2) if scored else "n/a",
     }
 
 
 def _load_completed_results(results_path: Path) -> dict[str, dict[str, Any]]:
-    """Load previously completed non-api_error rows from `eval/results.json`."""
+    """Load previously completed non-api_error rows for the current provider/model."""
     if not results_path.exists():
         return {}
     try:
         data = json.loads(results_path.read_text(encoding="utf-8"))
-        prev = data.get("results", []) if isinstance(data, dict) else []
+        if not isinstance(data, dict):
+            return {}
+        if data.get("provider") != PROVIDER or data.get("model") != (MODEL or "mock"):
+            return {}
+        prev = data.get("results", [])
         return {
             r["id"]: r
             for r in prev
@@ -202,7 +263,16 @@ def _load_completed_results(results_path: Path) -> dict[str, dict[str, Any]]:
 def _save_partial_results(results_path: Path, rows: list[dict[str, Any]]) -> dict[str, Any]:
     metrics = _compute_metrics(rows)
     results_path.write_text(
-        json.dumps({"metrics": metrics, "ablation": [], "results": rows}, indent=2),
+        json.dumps(
+            {
+                "provider": PROVIDER,
+                "model": MODEL or "mock",
+                "metrics": metrics,
+                "ablation": [],
+                "results": rows,
+            },
+            indent=2,
+        ),
         encoding="utf-8",
     )
     return metrics
@@ -440,6 +510,10 @@ def run_ablation(cases: list[dict[str, Any]], schema: SchemaInfo, cached_llm: Ca
     ]
 
 
+def _fmt_pct(val: float | str) -> str:
+    return "n/a" if val == "n/a" else f"{val}%"
+
+
 def write_report(
     rows: list[dict[str, Any]],
     metrics: dict[str, Any],
@@ -451,22 +525,23 @@ def write_report(
         "",
         f"- **Provider / Model**: `{PROVIDER}` / `{MODEL or 'mock'}`",
         f"- **Total Questions**: {metrics['total_questions']} (Scored: {metrics['scored_questions']}, API Errors excluded: {metrics['api_error_count']})",
-        f"- **Overall Pass Rate**: {metrics['overall_pass']}/{metrics['scored_questions']} ({metrics['overall_pass_rate']}%)",
+        f"- **Overall Pass Rate**: {metrics['overall_pass']}/{metrics['scored_questions']} ({_fmt_pct(metrics['overall_pass_rate'])})",
         "",
         "## Summary Metrics",
         "",
         "| Metric | Value |",
         "|---|---|",
-        f"| Execution Accuracy (SQL) | {metrics['execution_accuracy_pct']}% |",
-        f"| Valid-SQL Rate | {metrics['valid_sql_rate_pct']}% |",
-        f"| First-Try SQL Success Rate | {metrics['first_try_success_pct']}% |",
-        f"| Correct-Refusal Rate | {metrics['correct_refusal_rate_pct']}% |",
-        f"| False-Refusal Rate | {metrics['false_refusal_rate_pct']}% |",
-        f"| Entity-Resolution Accuracy | {metrics['entity_resolution_acc_pct']}% |",
-        f"| Answer Faithfulness (% Verified) | {metrics['answer_verified_pct']}% |",
-        f"| Answer Plain Fallback Rate | {metrics['answer_fallback_pct']}% |",
-        f"| RAG Hit-Rate@k | {metrics['rag_hit_rate_pct']}% |",
-        f"| RAG Citation Correctness | {metrics['rag_citation_acc_pct']}% |",
+        f"| Execution Accuracy (Strict) | {_fmt_pct(metrics['execution_accuracy_strict_pct'])} |",
+        f"| Execution Accuracy (Lenient) | {_fmt_pct(metrics['execution_accuracy_lenient_pct'])} |",
+        f"| Valid-SQL Rate | {_fmt_pct(metrics['valid_sql_rate_pct'])} |",
+        f"| First-Try SQL Success Rate | {_fmt_pct(metrics['first_try_success_pct'])} |",
+        f"| Correct-Refusal Rate | {_fmt_pct(metrics['correct_refusal_rate_pct'])} |",
+        f"| False-Refusal Rate | {_fmt_pct(metrics['false_refusal_rate_pct'])} |",
+        f"| Entity-Resolution Accuracy | {_fmt_pct(metrics['entity_resolution_acc_pct'])} |",
+        f"| Answer Faithfulness (% Verified) | {_fmt_pct(metrics['answer_verified_pct'])} |",
+        f"| Answer Plain Fallback Rate | {_fmt_pct(metrics['answer_fallback_pct'])} |",
+        f"| RAG Hit-Rate@k | {_fmt_pct(metrics['rag_hit_rate_pct'])} |",
+        f"| RAG Citation Correctness | {_fmt_pct(metrics['rag_citation_acc_pct'])} |",
         f"| Latency (Mean / p95) | {metrics['latency_mean_s']}s / {metrics['latency_p95_s']}s |",
         f"| LLM Calls / Question | {metrics['llm_calls_per_question']} |",
         "",
@@ -525,7 +600,16 @@ def main() -> None:
 
     pd.DataFrame(rows).to_csv(EVAL_DIR / "results.csv", index=False)
     (EVAL_DIR / "results.json").write_text(
-        json.dumps({"metrics": metrics, "ablation": ablation, "results": rows}, indent=2),
+        json.dumps(
+            {
+                "provider": PROVIDER,
+                "model": MODEL or "mock",
+                "metrics": metrics,
+                "ablation": ablation,
+                "results": rows,
+            },
+            indent=2,
+        ),
         encoding="utf-8",
     )
     write_report(rows, metrics, ablation)

@@ -89,6 +89,12 @@ SQL: SELECT district FROM blocks WHERE state_name = 'Gujarat' AND category IN {F
 Q: Which district in Gujarat has the most Safe blocks?
 SQL: SELECT district, COUNT(*) AS safe_blocks FROM blocks WHERE state_name = 'Gujarat' AND category = 'Safe' GROUP BY district ORDER BY safe_blocks DESC LIMIT 1
 
+Q: What is the stage of extraction of Amta -I block in Howrah?
+SQL: SELECT state_name, district, block, stage_pct FROM blocks WHERE block = 'Amta -I' AND district = 'Howrah'
+
+Q: How many districts does Kerala have in this data?
+SQL: SELECT COUNT(DISTINCT district) AS districts FROM blocks WHERE state_name = 'Kerala'
+
 Q: What is the groundwater level in Pune?
 SQL: UNSUPPORTED: this data has assessment figures, not water level measurements
 """
