@@ -1,0 +1,2 @@
+id,category,expected,status,verdict,reason,sql_match,tries,verified,plain_fallback,llm_calls,llm_seconds,seconds,question,sql,answer
+Q17,ranking,answer,ok,PASS,,exact,1,,False,1,2.3,2.3,Which state has the most Over-Exploited blocks?,"SELECT state_name, COUNT(*) AS over_exploited_blocks FROM blocks WHERE category = 'Over-Exploited' GROUP BY state_name ORDER BY over_exploited_blocks DESC LIMIT 1",

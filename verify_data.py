@@ -63,7 +63,7 @@ print("    area_km2 == 0 or null:", int((b["area_km2"].fillna(0) == 0).sum()))
 cats = ["Safe", "Semi-Critical", "Critical", "Over-Exploited"]
 sample = pd.concat([b[b["category"] == c].sample(3, random_state=42) for c in cats])
 # also include a few blocks the checks flagged, so you can see which side the portal agrees with
-flagged = b[b["block"].isin(["Amta -I", "Pursura", "Bagda", "Chanditala -Ii"])]
+flagged = b[b["block"].isin(["Amta -I", "Pursura", "Bagda", "Chanditala -II"])]
 sample = pd.concat([sample, flagged]).drop_duplicates()
 cols = ["state_name", "district", "block", "category", "stage_pct",
         "annual_replenishable_resource", "net_annual_availability", "draft_total"]

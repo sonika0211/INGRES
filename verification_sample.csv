@@ -1,0 +1,17 @@
+state_name,district,block,category,stage_pct,annual_replenishable_resource,net_annual_availability,draft_total
+Uttar Pradesh,Lakhimpur Kheri,Nakaha,Safe,62.24995955,10026.16,9023.54,5617.15
+Andhra Pradesh,West Godavari,Iragavaram,Safe,14.66869799,7800.42,7410.61,1087.04
+Bihar,Sitamarhi,Charaur,Safe,63.04689786,1822.4,1640.16,1034.07
+Tamil Nadu,Tiruvannamalai,Vembakkam,Semi-Critical,72.10893776,2432.12,2310.31,1665.94
+Uttar Pradesh,Moradabad,Chhajlet,Semi-Critical,71.31805002,9877.99,9384.09,6692.55
+Karnataka,Kalburagi,Afzalpur,Semi-Critical,71.53906988,10037.43298,9033.703078,6462.627158
+Uttar Pradesh,Pratapgarh,Mandhata,Critical,95.64676323,8919.54,8027.59,7678.13
+Tamil Nadu,Coimbatore,Kottur,Critical,93.69835087,2441.69,2197.52,2059.04
+Karnataka,Ramanagara,Magadi,Critical,92.59002694,7810.989014,7029.894136,6508.980874
+Punjab,Gurdaspur,Fatehgarh Churian,Over-Exploited,152.7794774,18377.16,16539.44,25268.87
+Uttar Pradesh,Ghaziabad,Bhojpur,Over-Exploited,124.5107304,9590.56,9111.03,11344.21
+Telangana,Hyderabad,Ammerpet,Over-Exploited,112.2744794,26.16669222,23.5500381,26.44068267
+West Bengal,Hooghly,Pursura,Semi-Critical,69.78,4548.425,4093.585,2856.361
+West Bengal,North 24 Parganas,Bagda,Safe,78.51,14329.635,12896.675,10124.676
+West Bengal,Howrah,Amta -I,Safe,46.31,7288.671,6559.811,1414.562
+West Bengal,Hooghly,Chanditala -II,Semi-Critical,32.52,3288.868,2959.978,962.727

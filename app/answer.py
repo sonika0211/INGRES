@@ -44,8 +44,8 @@ def _numbers(text):
     return out
 
 
-def _allowed_numbers(df, question):
-    vals = {2020.0, float(len(df)), float(min(len(df), MAX_ROWS_TO_LLM))}
+def _allowed_numbers(df, question, total_rows):
+    vals = {2020.0, float(total_rows), float(len(df))}
     for col in df.columns:
         for v in df[col].dropna():
             if isinstance(v, numbers.Real) and not isinstance(v, bool):
@@ -56,9 +56,9 @@ def _allowed_numbers(df, question):
     return vals
 
 
-def unsupported_numbers(answer, df, question):
+def unsupported_numbers(answer, df, question, total_rows=None):
     """Numbers in `answer` that cannot be traced to the table (rounding is allowed)."""
-    allowed = _allowed_numbers(df, question)
+    allowed = _allowed_numbers(df, question, len(df) if total_rows is None else total_rows)
     bad = []
     for x, d, raw in _numbers(answer):
         tol = 0.5 * 10 ** (-d) + 1e-9
@@ -136,7 +136,7 @@ def make_answer(question, result, llm):
             base["flags"].append(f"LLM error: {type(e).__name__}")
             text = None
             break
-        bad = unsupported_numbers(text, df, question)
+        bad = unsupported_numbers(text, shown, question, len(df))
         if not bad:
             verified = True
             break

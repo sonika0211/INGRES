@@ -1,9 +1,22 @@
 import sqlite3
+import re
 import numpy as np
 import pandas as pd
 import geopandas as gpd
 from pathlib import Path
 from shapely.ops import transform
+
+ROMAN = re.compile(
+    r"(?:\b(?:II|III|IV|VI|VII|VIII|IX|XI|XII|XIII|XIV|XV)\b|(?<=-)V\b)",
+    re.IGNORECASE,
+)
+
+
+def smart_title(s: str) -> str:
+    """Title-case place names while preserving apostrophe-s and Roman numeral suffixes."""
+    s = str(s).strip().title()
+    s = re.sub(r"(?<=['’])S\b", "s", s)          # Men'S -> Men's
+    return ROMAN.sub(lambda m: m.group(0).upper(), s)
 
 BASE = Path(__file__).resolve().parent
 DATA = BASE / "data"
@@ -82,7 +95,8 @@ print("Rows nulled (no real numbers):", int(empty.sum()))
 
 for c in ["block", "district", "state_code", "category"]:
     b[c] = b[c].astype(str).str.strip()
-b["block"], b["district"] = b["block"].str.title(), b["district"].str.title()
+b["block"] = b["block"].map(smart_title)
+b["district"] = b["district"].map(smart_title)
 b["category"] = b["category"].replace({"Over Exploited": "Over-Exploited"})
 b["state_name"] = b["state_code"].map(STATES)
 b["area_km2"] = (b["st_area_shape_"] / 1e6).round(1)
