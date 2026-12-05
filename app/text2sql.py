@@ -5,9 +5,21 @@ from pathlib import Path
 import pandas as pd
 
 try:
-    from .validator import SchemaInfo, ValidationError, inject_block_id, run_readonly, validate
+    from .validator import (
+        SchemaInfo,
+        ValidationError,
+        inject_block_id,
+        run_readonly,
+        validate,
+    )
 except ImportError:
-    from validator import SchemaInfo, ValidationError, inject_block_id, run_readonly, validate
+    from validator import (
+        SchemaInfo,
+        ValidationError,
+        inject_block_id,
+        run_readonly,
+        validate,
+    )
 
 DB_PATH = Path(__file__).resolve().parent.parent / "ingres.db"
 FOUR = "('Safe','Semi-Critical','Critical','Over-Exploited')"

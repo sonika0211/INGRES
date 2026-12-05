@@ -11,8 +11,6 @@ make_answer(question, result, llm) -> dict with keys:
 import numbers
 import re
 
-import pandas as pd
-
 MAX_ROWS_TO_LLM = 30
 SOURCE = "Source: CGWB groundwater resource assessment 2020 (INGRES / India-WRIS)."
 VOLUME_WORDS = ("recharge", "draft", "availability", "discharge", "resource", "demand", "ham")

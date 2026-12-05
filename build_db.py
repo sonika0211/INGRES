@@ -1,9 +1,10 @@
-import sqlite3
 import re
+import sqlite3
+from pathlib import Path
+
+import geopandas as gpd
 import numpy as np
 import pandas as pd
-import geopandas as gpd
-from pathlib import Path
 from shapely.ops import transform
 
 ROMAN = re.compile(

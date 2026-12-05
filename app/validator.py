@@ -9,8 +9,8 @@ import time
 from pathlib import Path
 
 import sqlglot
-from sqlglot import exp
 from rapidfuzz import fuzz, process
+from sqlglot import exp
 
 NAME_COLUMNS = ("state_name", "district", "block")   # columns whose values we check
 MAX_ROWS = 200

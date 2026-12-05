@@ -285,6 +285,7 @@ def answer_rag(
     text = llm_fn(RAG_SYSTEM, prompt).strip()
     citations = re.findall(r"\[[^\[\]]+?\s+p\.\d+\]", text)
     flags: list[str] = []
+    verified = True
     if "not found in the available documents" not in text.lower() and not citations:
         # Attach explicit source list if the model omitted inline bracket citations
         src_tags = ", ".join(dict.fromkeys(f"[{c['source']} p.{c['page']}]" for c in chunks[:2]))
@@ -292,11 +293,19 @@ def answer_rag(
         citations = re.findall(r"\[[^\[\]]+?\s+p\.\d+\]", text)
         flags.append("auto-appended source citations")
 
+    try:
+        from safety import verify_rag_support
+        text, sup_ok, sup_flags = verify_rag_support(text, chunks)
+        verified = verified and sup_ok
+        flags.extend(sup_flags)
+    except Exception:
+        pass
+
     return {
         "answer": text,
         "chunks": chunks,
         "citations": citations,
-        "verified": True,
+        "verified": verified,
         "flags": flags,
         "llm_calls": 1,
     }

@@ -1,0 +1,10 @@
+{
+  "provider": "tfidf",
+  "model": "tfidf-4096",
+  "num_pages": 440,
+  "num_chunks": 486,
+  "dim": 4096,
+  "sources": [
+    "CGWB_Dynamic_GW_2025.pdf"
+  ]
+}

@@ -17,6 +17,12 @@ if str(APP_DIR) not in sys.path:
     sys.path.insert(0, str(APP_DIR))
 
 from answer import SOURCE, make_answer  # noqa: E402
+from lang import (  # noqa: E402
+    SUPPORTED_LANGUAGES,
+    detect_language,
+    translate_from_english,
+    translate_to_english,
+)
 from llm import MODEL, PROVIDER, llm  # noqa: E402
 from rag import answer_rag  # noqa: E402
 from router import (  # noqa: E402
@@ -25,6 +31,7 @@ from router import (  # noqa: E402
     rewrite_followup,
     route_question,
 )
+from safety import check_input_guard, log_interaction, verify_entities  # noqa: E402
 from text2sql import DB_PATH, ask  # noqa: E402
 from validator import SchemaInfo  # noqa: E402
 from viz import auto_chart, auto_map, explorer_state_data, explorer_states  # noqa: E402
@@ -56,7 +63,6 @@ def _apply_suggestion(question: str, suggestion: str) -> str:
         return f"{question} (specifically block {block} in {district} district, {state})"
 
     # Otherwise find the closest word/phrase in the question and replace it
-    words = re.findall(r"[A-Za-z][A-Za-z\s-]{1,30}", question)
     best_span, best_score = None, 0.0
     for token in question.split():
         cleaned = re.sub(r"[^A-Za-z0-9-]", "", token)
@@ -74,19 +80,27 @@ def _apply_suggestion(question: str, suggestion: str) -> str:
     return f"{question} ({suggestion})"
 
 
-def _run_pipeline(user_question: str, history: list[dict[str, Any]]) -> dict[str, Any]:
-    """Run rewrite -> intent route -> SQL/answer pipeline and return structured turn payload."""
+def _run_pipeline(
+    user_question: str,
+    history: list[dict[str, Any]],
+    lang_override: str = "auto",
+) -> dict[str, Any]:
+    """Run language -> rewrite -> intent route -> SQL/RAG -> safety -> answer payload."""
     schema = get_schema()
     started = time.perf_counter()
 
-    rewritten, was_rewritten = rewrite_followup(user_question, history, llm)
+    detected_lang = detect_language(user_question) if lang_override == "auto" else lang_override
+    en_question = translate_to_english(user_question, detected_lang, llm) if detected_lang != "en" else user_question
+
+    rewritten, was_rewritten = rewrite_followup(en_question, history, llm)
     route = route_question(rewritten, llm)
     intent = route["intent"]
 
     payload: dict[str, Any] = {
         "role": "assistant",
         "original_question": user_question,
-        "rewritten_question": rewritten if was_rewritten else None,
+        "rewritten_question": rewritten if was_rewritten else (en_question if detected_lang != "en" else None),
+        "language": detected_lang,
         "intent": intent,
         "route_reason": route.get("reason", ""),
         "status": "ok",
@@ -170,7 +184,40 @@ def _run_pipeline(user_question: str, history: list[dict[str, Any]]) -> dict[str
         else:
             payload["answer"] = sql_text
 
+    # Entity check on grounded outputs (SQL / RAG / BOTH)
+    if payload["status"] == "ok" and payload["answer"]:
+        known_states = set(schema.names.get("state_name", {}).values())
+        ent_ok, ent_flags = verify_entities(
+            payload["answer"],
+            table=payload.get("table"),
+            chunks=payload.get("rag_chunks"),
+            known_states=known_states,
+            question=rewritten,
+        )
+        if not ent_ok:
+            payload["verified"] = False
+            payload["flags"].extend(ent_flags)
+
+    # Translate verified English answer back if user language != English
+    if detected_lang != "en" and payload["answer"]:
+        tr_text, digits_ok, tr_flags = translate_from_english(payload["answer"], detected_lang, llm)
+        payload["answer"] = tr_text
+        if not digits_ok:
+            payload["flags"].extend(tr_flags)
+
     payload["latency_s"] = round(time.perf_counter() - started, 2)
+    try:
+        log_interaction(
+            question=user_question,
+            route=intent,
+            sql=payload.get("sql"),
+            tries=payload.get("tries", 0),
+            verified=payload["verified"],
+            flags=payload["flags"],
+            latency_s=payload["latency_s"],
+        )
+    except Exception:
+        pass
     return payload
 
 
@@ -327,6 +374,14 @@ def main() -> None:
                 st.session_state["pending_question"] = q_text
                 st.rerun()
         st.divider()
+        lang_options = ["auto"] + list(SUPPORTED_LANGUAGES.keys())
+        lang_labels = {"auto": "Auto-detect", **SUPPORTED_LANGUAGES}
+        st.selectbox(
+            "Language",
+            options=lang_options,
+            format_func=lambda c: lang_labels.get(c, c),
+            key="lang_override",
+        )
         if st.button("Clear conversation", use_container_width=True):
             st.session_state["messages"] = []
             st.session_state["pending_question"] = None
@@ -370,9 +425,34 @@ def main() -> None:
             prompt = prompt.strip()
             if not prompt:
                 return
+            ok_guard, guard_msg, new_ts = check_input_guard(
+                prompt, st.session_state.get("request_timestamps")
+            )
+            st.session_state["request_timestamps"] = new_ts
             st.session_state["messages"].append({"role": "user", "content": prompt})
             with st.chat_message("user"):
                 st.markdown(prompt)
+
+            if not ok_guard:
+                reply = {
+                    "role": "assistant",
+                    "original_question": prompt,
+                    "intent": "OUT_OF_SCOPE",
+                    "status": "unsupported",
+                    "answer": guard_msg or "Request blocked.",
+                    "verified": True,
+                    "flags": ["blocked by input guard"],
+                    "sql": None,
+                    "tries": 0,
+                    "table": None,
+                    "suggestions": [],
+                    "source": SOURCE,
+                    "latency_s": 0.0,
+                }
+                log_interaction(prompt, "BLOCKED", None, 0, True, reply["flags"], 0.0)
+                st.session_state["messages"].append(reply)
+                _render_assistant_message(reply, len(st.session_state["messages"]) - 1)
+                return
 
             history = [
                 {"role": m["role"], "content": m.get("content") or m.get("answer", "")}
@@ -382,7 +462,11 @@ def main() -> None:
             with st.chat_message("assistant"):
                 with st.spinner("Thinking and querying 2020 CGWB assessment data..."):
                     try:
-                        reply = _run_pipeline(prompt, history)
+                        reply = _run_pipeline(
+                            prompt,
+                            history,
+                            lang_override=st.session_state.get("lang_override", "auto"),
+                        )
                     except Exception as exc:
                         reply = {
                             "role": "assistant",
