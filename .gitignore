@@ -2,8 +2,14 @@
 __pycache__/
 *.pyc
 .env
-
+.pytest_cache/
+.ruff_cache/
+logs/
 ingres.db
 AU2020.geojson
 data/AU2020.geojson
 data/blocks_map.geojson
+docs/index/
+eval/cache*
+eval/.cache*
+.vscode/

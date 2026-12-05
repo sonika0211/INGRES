@@ -109,7 +109,8 @@ ingres-chatbot/
 ├── build_db.py          # GeoJSON -> ingres.db + blocks_map.geojson
 ├── verify_data.py       # Data quality checks
 ├── schema.md            # Final SQLite schema & query rules
-└── requirements.txt     # Pinned dependencies
+├── requirements.txt     # Pinned dependencies (UI, RAG, eval, tests, FastAPI)
+└── requirements-web.txt # Minimal dependencies for the optional FastAPI web backend (`app/api.py`)
 ```
 
 ## Limitations & Future Work
