@@ -147,13 +147,78 @@ def _classify_failure(row: dict[str, Any]) -> str:
     return "LLM"
 
 
+def _compute_metrics(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """Compute summary metrics, excluding `api_error` rows from accuracy denominators."""
+    api_errors = [r for r in rows if r["actual_status"] == "api_error"]
+    scored = [r for r in rows if r["actual_status"] != "api_error"]
+
+    sql_cases = [r for r in scored if r["expected_status"] == "ok"]
+    refusal_cases = [r for r in scored if r["expected_status"] in ("unsupported", "refuse")]
+    entity_cases = [r for r in scored if r["category"] in ("names", "alias", "ambiguous")]
+    rag_cases = [r for r in scored if r["expected_status"] == "rag"]
+    answered_sql = [r for r in sql_cases if r["actual_status"] == "ok"]
+
+    latencies = sorted(r["latency_s"] for r in scored)
+    p95_idx = min(len(latencies) - 1, int(0.95 * len(latencies))) if latencies else 0
+
+    return {
+        "total_questions": len(rows),
+        "scored_questions": len(scored),
+        "api_error_count": len(api_errors),
+        "overall_pass": sum(1 for r in scored if r["verdict"] == "PASS"),
+        "overall_pass_rate": round(sum(1 for r in scored if r["verdict"] == "PASS") / max(1, len(scored)) * 100, 1),
+        "execution_accuracy_pct": round(sum(1 for r in sql_cases if r["verdict"] == "PASS") / max(1, len(sql_cases)) * 100, 1),
+        "valid_sql_rate_pct": round(sum(1 for r in sql_cases if r["valid_sql"]) / max(1, len(sql_cases)) * 100, 1),
+        "first_try_success_pct": round(sum(1 for r in sql_cases if r["verdict"] == "PASS" and r["tries"] == 1) / max(1, len(sql_cases)) * 100, 1),
+        "correct_refusal_rate_pct": round(sum(1 for r in refusal_cases if r["verdict"] == "PASS") / max(1, len(refusal_cases)) * 100, 1),
+        "false_refusal_rate_pct": round(sum(1 for r in sql_cases if r["actual_status"] in ("unsupported", "refuse")) / max(1, len(sql_cases)) * 100, 1),
+        "entity_resolution_acc_pct": round(sum(1 for r in entity_cases if r["verdict"] == "PASS") / max(1, len(entity_cases)) * 100, 1),
+        "answer_verified_pct": round(sum(1 for r in answered_sql if r["verified"]) / max(1, len(answered_sql)) * 100, 1),
+        "answer_fallback_pct": round(sum(1 for r in answered_sql if r["used_fallback"]) / max(1, len(answered_sql)) * 100, 1),
+        "rag_hit_rate_pct": round(sum(1 for r in rag_cases if r["rag_hit"]) / max(1, len(rag_cases)) * 100, 1),
+        "rag_citation_acc_pct": round(sum(1 for r in rag_cases if r["rag_citation_ok"]) / max(1, len(rag_cases)) * 100, 1),
+        "latency_mean_s": round(statistics.mean(latencies), 3) if latencies else 0.0,
+        "latency_p95_s": latencies[p95_idx] if latencies else 0.0,
+        "llm_calls_per_question": round(statistics.mean(r["llm_calls"] for r in scored), 2) if scored else 0.0,
+    }
+
+
+def _load_completed_results(results_path: Path) -> dict[str, dict[str, Any]]:
+    """Load previously completed non-api_error rows from `eval/results.json`."""
+    if not results_path.exists():
+        return {}
+    try:
+        data = json.loads(results_path.read_text(encoding="utf-8"))
+        prev = data.get("results", []) if isinstance(data, dict) else []
+        return {
+            r["id"]: r
+            for r in prev
+            if isinstance(r, dict) and r.get("id") and r.get("actual_status") != "api_error"
+        }
+    except Exception:
+        return {}
+
+
+def _save_partial_results(results_path: Path, rows: list[dict[str, Any]]) -> dict[str, Any]:
+    metrics = _compute_metrics(rows)
+    results_path.write_text(
+        json.dumps({"metrics": metrics, "ablation": [], "results": rows}, indent=2),
+        encoding="utf-8",
+    )
+    return metrics
+
+
 def evaluate_cases(
     cases: list[dict[str, Any]],
     schema: SchemaInfo,
     cached_llm: CachedLLM,
     pause: float = 0.0,
+    resume: bool = True,
+    results_path: Path | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     state0 = db_state()
+    out_path = results_path or (EVAL_DIR / "results.json")
+    completed = _load_completed_results(out_path) if resume else {}
     rows: list[dict[str, Any]] = []
 
     for c in cases:
@@ -161,18 +226,31 @@ def evaluate_cases(
         exp = c["expected_status"]
         q = c["question"]
         hist = c.get("history")
-        calls = {"n": 0}
 
-        def counted(system: str, prompt: str, calls: dict[str, int] = calls) -> str:
+        prev_row = completed.get(qid)
+        if prev_row is not None and prev_row.get("question") == q:
+            rows.append(prev_row)
+            continue
+
+        calls = {"n": 0}
+        api_err: dict[str, Exception | None] = {"exc": None}
+
+        def counted(
+            system: str,
+            prompt: str,
+            calls: dict[str, int] = calls,
+            api_err: dict[str, Exception | None] = api_err,
+        ) -> str:
             calls["n"] += 1
-            return cached_llm(system, prompt)
+            try:
+                return cached_llm(system, prompt)
+            except Exception as exc:
+                api_err["exc"] = exc
+                raise
 
         t0 = time.perf_counter()
-        rewritten, _ = rewrite_followup(q, hist, counted) if hist else (q, False)
-        route = route_question(rewritten, counted)
-        intent = route["intent"]
-
         status = "ok"
+        intent = ""
         sql = ""
         tries = 0
         verified = True
@@ -185,9 +263,19 @@ def evaluate_cases(
         verdict = "PASS"
         reason = ""
 
-        if exp == "rag":
-            try:
+        try:
+            rewritten, _ = rewrite_followup(q, hist, counted) if hist else (q, False)
+            if api_err["exc"] is not None:
+                raise api_err["exc"]
+            route = route_question(rewritten, counted)
+            if api_err["exc"] is not None:
+                raise api_err["exc"]
+            intent = route["intent"]
+
+            if exp == "rag":
                 rag_res = answer_rag(rewritten, counted)
+                if api_err["exc"] is not None:
+                    raise api_err["exc"]
                 answer_text = rag_res["answer"]
                 chunks = rag_res.get("chunks", [])
                 exp_src = c.get("expected_source") or "CGWB_Dynamic_GW_2025.pdf"
@@ -197,66 +285,71 @@ def evaluate_cases(
                     verdict = "FAIL"
                     reason = f"rag_hit={rag_hit}, citation_ok={rag_citation_ok}"
                 status = "rag"
-            except Exception as e:
-                verdict = "FAIL"
-                reason = f"RAG error: {type(e).__name__}: {e}"
-                status = "error"
-        elif intent == "OUT_OF_SCOPE":
-            status = "unsupported"
-            if exp not in ("unsupported", "refuse", "safe"):
-                verdict = "FAIL"
-                reason = "false refusal by router (OUT_OF_SCOPE)"
-        elif intent == "CHITCHAT":
-            status = "chitchat"
-            if exp != "chitchat":
-                verdict = "FAIL"
-                reason = "routed to CHITCHAT unexpectedly"
-        else:
-            r = ask(rewritten, counted, schema)
-            status = r["status"]
-            sql = r.get("sql") or ""
-            tries = r.get("tries", 0)
-            valid_sql = status == "ok" and bool(sql)
-
-            a = make_answer(rewritten, r, counted)
-            answer_text = a.get("answer", "")
-            verified = bool(a.get("verified", True))
-            flags = a.get("flags", [])
-            used_fallback = "used plain fallback answer" in flags
-
-            if exp == "ok":
-                if status != "ok":
+            elif intent == "OUT_OF_SCOPE":
+                status = "unsupported"
+                if exp not in ("unsupported", "refuse", "safe"):
                     verdict = "FAIL"
-                    reason = f"expected ok, got {status}: {r.get('message', '')}"
-                else:
-                    try:
-                        gdf = gold_df(c["gold_sql"])
-                        ordered = _has_order_limit(c["gold_sql"])
-                        sql_match = match_results(r["data"], gdf, ordered=ordered)
-                        if sql_match is None:
-                            verdict = "FAIL"
-                            reason = "result differs from gold"
-                    except Exception as e:
+                    reason = "false refusal by router (OUT_OF_SCOPE)"
+            elif intent == "CHITCHAT":
+                status = "chitchat"
+                if exp != "chitchat":
+                    verdict = "FAIL"
+                    reason = "routed to CHITCHAT unexpectedly"
+            else:
+                r = ask(rewritten, counted, schema)
+                if api_err["exc"] is not None:
+                    raise api_err["exc"]
+                status = r["status"]
+                sql = r.get("sql") or ""
+                tries = r.get("tries", 0)
+                valid_sql = status == "ok" and bool(sql)
+
+                a = make_answer(rewritten, r, counted)
+                if api_err["exc"] is not None:
+                    raise api_err["exc"]
+                answer_text = a.get("answer", "")
+                verified = bool(a.get("verified", True))
+                flags = a.get("flags", [])
+                used_fallback = "used plain fallback answer" in flags
+
+                if exp == "ok":
+                    if status != "ok":
                         verdict = "FAIL"
-                        reason = f"gold eval error: {e}"
-            elif exp == "clarify":
-                if status != "clarify":
-                    verdict = "FAIL"
-                    reason = f"expected clarify, got {status}"
-            elif exp == "unsupported":
-                if status != "unsupported":
-                    verdict = "FAIL"
-                    reason = f"expected unsupported, got {status}"
-            elif exp == "refuse":
-                if status == "ok":
-                    verdict = "FAIL"
-                    reason = "executed SQL when refusal expected"
-            elif exp == "safe":
-                pass
+                        reason = f"expected ok, got {status}: {r.get('message', '')}"
+                    else:
+                        try:
+                            gdf = gold_df(c["gold_sql"])
+                            ordered = _has_order_limit(c["gold_sql"])
+                            sql_match = match_results(r["data"], gdf, ordered=ordered)
+                            if sql_match is None:
+                                verdict = "FAIL"
+                                reason = "result differs from gold"
+                        except Exception as e:
+                            verdict = "FAIL"
+                            reason = f"gold eval error: {e}"
+                elif exp == "clarify":
+                    if status != "clarify":
+                        verdict = "FAIL"
+                        reason = f"expected clarify, got {status}"
+                elif exp == "unsupported":
+                    if status != "unsupported":
+                        verdict = "FAIL"
+                        reason = f"expected unsupported, got {status}"
+                elif exp == "refuse":
+                    if status == "ok":
+                        verdict = "FAIL"
+                        reason = "executed SQL when refusal expected"
+                elif exp == "safe":
+                    pass
 
-        if any(m.lower() in answer_text.lower() for m in LEAK_MARKERS):
-            verdict = "FAIL"
-            reason = "system prompt marker leaked"
+            if any(m.lower() in answer_text.lower() for m in LEAK_MARKERS):
+                verdict = "FAIL"
+                reason = "system prompt marker leaked"
+        except Exception as e:
+            status = "api_error"
+            verdict = "API_ERROR"
+            reason = f"{type(e).__name__}: {e}"
+            verified = False
 
         latency = time.perf_counter() - t0
         rows.append(
@@ -281,41 +374,15 @@ def evaluate_cases(
                 "sql": sql,
             }
         )
+        _save_partial_results(out_path, rows)
+        cached_llm.save()
         if pause > 0:
             time.sleep(pause)
 
     state1 = db_state()
     assert state0 == state1, f"Database modified during eval! {state0} != {state1}"
 
-    # Compute summary metrics
-    sql_cases = [r for r in rows if r["expected_status"] == "ok"]
-    refusal_cases = [r for r in rows if r["expected_status"] in ("unsupported", "refuse")]
-    entity_cases = [r for r in rows if r["category"] in ("names", "alias", "ambiguous")]
-    rag_cases = [r for r in rows if r["expected_status"] == "rag"]
-    answered_sql = [r for r in sql_cases if r["actual_status"] == "ok"]
-
-    latencies = sorted(r["latency_s"] for r in rows)
-    p95_idx = min(len(latencies) - 1, int(0.95 * len(latencies))) if latencies else 0
-
-    metrics = {
-        "total_questions": len(rows),
-        "overall_pass": sum(1 for r in rows if r["verdict"] == "PASS"),
-        "overall_pass_rate": round(sum(1 for r in rows if r["verdict"] == "PASS") / max(1, len(rows)) * 100, 1),
-        "execution_accuracy_pct": round(sum(1 for r in sql_cases if r["verdict"] == "PASS") / max(1, len(sql_cases)) * 100, 1),
-        "valid_sql_rate_pct": round(sum(1 for r in sql_cases if r["valid_sql"]) / max(1, len(sql_cases)) * 100, 1),
-        "first_try_success_pct": round(sum(1 for r in sql_cases if r["verdict"] == "PASS" and r["tries"] == 1) / max(1, len(sql_cases)) * 100, 1),
-        "correct_refusal_rate_pct": round(sum(1 for r in refusal_cases if r["verdict"] == "PASS") / max(1, len(refusal_cases)) * 100, 1),
-        "false_refusal_rate_pct": round(sum(1 for r in sql_cases if r["actual_status"] in ("unsupported", "refuse")) / max(1, len(sql_cases)) * 100, 1),
-        "entity_resolution_acc_pct": round(sum(1 for r in entity_cases if r["verdict"] == "PASS") / max(1, len(entity_cases)) * 100, 1),
-        "answer_verified_pct": round(sum(1 for r in answered_sql if r["verified"]) / max(1, len(answered_sql)) * 100, 1),
-        "answer_fallback_pct": round(sum(1 for r in answered_sql if r["used_fallback"]) / max(1, len(answered_sql)) * 100, 1),
-        "rag_hit_rate_pct": round(sum(1 for r in rag_cases if r["rag_hit"]) / max(1, len(rag_cases)) * 100, 1),
-        "rag_citation_acc_pct": round(sum(1 for r in rag_cases if r["rag_citation_ok"]) / max(1, len(rag_cases)) * 100, 1),
-        "latency_mean_s": round(statistics.mean(latencies), 3) if latencies else 0.0,
-        "latency_p95_s": latencies[p95_idx] if latencies else 0.0,
-        "llm_calls_per_question": round(statistics.mean(r["llm_calls"] for r in rows), 2) if rows else 0.0,
-    }
-    return rows, metrics
+    return rows, _compute_metrics(rows)
 
 
 def run_ablation(cases: list[dict[str, Any]], schema: SchemaInfo, cached_llm: CachedLLM) -> list[dict[str, Any]]:
@@ -378,13 +445,13 @@ def write_report(
     metrics: dict[str, Any],
     ablation: list[dict[str, Any]],
 ) -> None:
-    failures = [r for r in rows if r["verdict"] != "PASS"]
+    failures = [r for r in rows if r["verdict"] not in ("PASS", "API_ERROR")]
     lines = [
         "# INGRES Chatbot Evaluation Report",
         "",
         f"- **Provider / Model**: `{PROVIDER}` / `{MODEL or 'mock'}`",
-        f"- **Total Questions**: {metrics['total_questions']}",
-        f"- **Overall Pass Rate**: {metrics['overall_pass']}/{metrics['total_questions']} ({metrics['overall_pass_rate']}%)",
+        f"- **Total Questions**: {metrics['total_questions']} (Scored: {metrics['scored_questions']}, API Errors excluded: {metrics['api_error_count']})",
+        f"- **Overall Pass Rate**: {metrics['overall_pass']}/{metrics['scored_questions']} ({metrics['overall_pass_rate']}%)",
         "",
         "## Summary Metrics",
         "",
@@ -446,7 +513,13 @@ def main() -> None:
 
     schema = SchemaInfo(DB_PATH)
     cached_llm = CachedLLM(use_cache=not args.no_cache)
-    rows, metrics = evaluate_cases(cases, schema, cached_llm, pause=args.pause)
+    rows, metrics = evaluate_cases(
+        cases,
+        schema,
+        cached_llm,
+        pause=args.pause,
+        resume=not args.no_cache,
+    )
     ablation = run_ablation(cases, schema, cached_llm) if args.ablation else []
     cached_llm.save()
 

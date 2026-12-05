@@ -171,3 +171,76 @@ def test_mock_end_to_end(monkeypatch: pytest.MonkeyPatch, schema: SchemaInfo) ->
     assert ans["verified"]
     fig = auto_chart(res["data"])
     assert fig is not None
+
+
+def test_eval_api_error_handling_and_resume(tmp_path: Path, schema: SchemaInfo) -> None:
+    sys.path.insert(0, str(ROOT_DIR / "eval"))
+    import run_eval as reval
+
+    cases = [
+        {
+            "id": "T1",
+            "question": "How many blocks in Karnataka?",
+            "category": "lookup",
+            "gold_sql": "SELECT COUNT(*) FROM blocks WHERE state_name='Karnataka'",
+            "expected_status": "ok",
+        },
+        {
+            "id": "T2",
+            "question": "How many blocks in Kerala?",
+            "category": "lookup",
+            "gold_sql": "SELECT COUNT(*) FROM blocks WHERE state_name='Kerala'",
+            "expected_status": "ok",
+        },
+    ]
+
+    class FlakyLLM:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def __call__(self, system: str, prompt: str) -> str:
+            self.calls += 1
+            if "Kerala" in prompt:
+                raise RuntimeError("429 Too Many Requests")
+            if "Classify" in system:
+                return '{"intent": "SQL", "reason": "test"}'
+            if "using only the table" in system.lower():
+                return "Karnataka has 227 blocks in 2020."
+            return "SELECT COUNT(*) FROM blocks WHERE state_name='Karnataka'"
+
+        def save(self) -> None:
+            pass
+
+    res_path = tmp_path / "results.json"
+    flaky = FlakyLLM()
+    rows, metrics = reval.evaluate_cases(cases, schema, flaky, resume=False, results_path=res_path)
+    assert rows[0]["actual_status"] == "ok" and rows[0]["verdict"] == "PASS"
+    assert rows[1]["actual_status"] == "api_error" and rows[1]["verdict"] == "API_ERROR"
+    assert metrics["api_error_count"] == 1
+    assert metrics["scored_questions"] == 1
+    assert metrics["execution_accuracy_pct"] == 100.0
+    assert res_path.exists()
+
+    # Re-run with resume=True: T1 should be skipped (0 calls for T1), T2 retried
+    class FixedLLM:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def __call__(self, system: str, prompt: str) -> str:
+            self.calls += 1
+            if "Classify" in system:
+                return '{"intent": "SQL", "reason": "test"}'
+            if "using only the table" in system.lower():
+                return "Kerala has 152 blocks in 2020."
+            return "SELECT COUNT(*) FROM blocks WHERE state_name='Kerala'"
+
+        def save(self) -> None:
+            pass
+
+    fixed = FixedLLM()
+    rows2, metrics2 = reval.evaluate_cases(cases, schema, fixed, resume=True, results_path=res_path)
+    assert fixed.calls == 3  # only T2 ran (router + text2sql + answer)
+    assert metrics2["api_error_count"] == 0
+    assert metrics2["scored_questions"] == 2
+    assert metrics2["execution_accuracy_pct"] == 100.0
+

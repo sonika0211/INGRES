@@ -24,7 +24,7 @@ MODEL = os.environ.get("LLM_MODEL", "")
 FALLBACK = os.environ.get("LLM_FALLBACK_MODEL", "")
 THINKING = os.environ.get("LLM_THINKING", "").strip().lower()   # empty = model default
 RETRY_CODES = {429, 500, 502, 503, 504}     # busy / rate-limited / temporary server errors
-WAITS = [2, 5, 10, 20]                      # seconds to wait between attempts
+WAITS = [5, 15, 30, 60]                     # seconds to wait between attempts
 
 
 def _gemini(model, system, prompt):
